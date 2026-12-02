@@ -30,9 +30,9 @@ export function classify(name, type) {
   const n = (name || "").toLowerCase();
   const t = String(type || "");
   if (t === "b" || /takedown|set ?up|resurfac|zamboni|maintenance|blocked/.test(n)) return "block";
-  if (/stick\s*(&|and|n|'n'?)\s*puck|drop[\s-]*in|open hockey|shinny/.test(n)) return "open";
-  if (/public skate|parent\s*&\s*tot|family skate|open skate/.test(n) || t === "17" || t === "23") return "public";
   if (/freestyle|figure|aspire|synchro|ice dance|\bksa\b|skating academy|moves in the field/.test(n) || t === "27" || t === "21") return "figure";
+  if (/stick\s*(&|and|n|'n'?)\s*puck|drop[\s-]*in|open hockey|shinny/.test(n)) return "open";
+  if (/public skate|parent\s*&\s*tot|tot play|family skate|open skate/.test(n) || t === "17" || t === "23") return "public";
   if (t === "9" || t === "g" || /\svs\.?\s|\sv\s|\bgame\b/.test(n)) return "game";
   if (t === "8" || /practice/.test(n)) return "practice";
   if (t === "c" || t === "22" || t === "k" || /learn to|\blts\b|class|clinic|camp|development|academy/.test(n)) return "program";
@@ -44,13 +44,16 @@ export function classify(name, type) {
 export function shortName(name, cat) {
   if (/^\s*(takedown|set ?up)\b/i.test(name)) return /^\s*take/i.test(name) ? "Takedown" : "Setup";
   let s = name.replace(/^class:\s*/i, "")
-    // "Fri 1:45-2:45pm Aspire Freestyle" -> "Aspire Freestyle" (the block already shows the time)
+    // "Fri 1:45-2:45pm | Aspire Freestyle" -> "Aspire Freestyle" (the block already shows the time)
     .replace(/^(mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?\s+\d{1,2}(:\d{2})?\s*(am|pm)?(\s*[-–]\s*\d{1,2}(:\d{2})?\s*(am|pm)?)?\s*/i, "")
-    .replace(/\s*\b(20)?\d{2}\s*[-/]\s*(20)?\d{2}\b\s*(billing)?\s*$/i, "") // "26-27" season tags
-    .replace(/\s*\|\s*pre-?pai.*$/i, "")
-    .replace(/\s*\((pre-?paid|unpublished)\)\s*/gi, " ")
+    .replace(/\s*\|?\s*\(?pre-?pai[a-z]*\)?\s*$/i, "")
+    .replace(/\s*\b\d{2}-\d{2}\b(\s*billing)?/i, "")            // "26-27" season tags
+    .replace(/\s*\((jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec)[a-z]*\s*-\s*[a-z]+\)/i, "") // "(Sept-Dec)"
+    .replace(/\s*\(unpublished\)/i, "")
+    .replace(/\s*\|\s*/g, " · ").replace(/^\s*·\s*|\s*·\s*$/g, "")
     .replace(/\s+/g, " ").trim();
-  if (cat === "practice") s = s.replace(/\s*[-–]?\s*practice$/i, "").replace(/^(\d{1,2}U)\s+C\s+/i, "$1 ").replace(/\s+-\s+/, " ");
+  s = s.replace(/^jr\.?\s*kraken\s+/i, "");
+  if (cat === "practice") s = s.replace(/\s*[-–]?\s*practice$/i, "").replace(/\s+-\s+/, " ");
   return s || name;
 }
 
@@ -77,26 +80,35 @@ export function normalize(pages, date) {
     }
   }
 
-  // Unnamed bookings: drop ones that sit inside a named session on the same rink
-  // (lesson slots inside freestyle, etc.), merge back-to-back ones into one "Reserved" block.
-  const named = raw.filter((x) => x.name);
-  const unnamed = raw.filter((x) => !x.name && !named.some((n) => n.rink === x.rink && n.s <= x.s && n.e >= x.e))
-    .sort((a, b) => a.rink - b.rink || a.s - b.s);
+  for (const x of raw) {
+    if (!x.name) x.name = "Reserved";
+    // Drop-in hockey is booked as two products (skater + goalie) for the same ice.
+    if (/^drop[\s-]*in\s+(skater|goalie)s?$/i.test(x.name)) { x.name = "Drop-in Hockey"; x.area = ""; }
+    x.cat = x.name === "Reserved" ? "rental" : classify(x.name, x.type);
+  }
+
+  // Booking slots inside a bigger session on the same rink are not separate ice use:
+  // "Aspire Freestyle | Drop-in" half hours inside the freestyle, unnamed lesson slots, etc.
+  const inside = (x) => raw.some((p) => p !== x && p.rink === x.rink && p.s <= x.s && p.e >= x.e && (p.e - p.s) > (x.e - x.s) &&
+    p.cat !== "block" && (x.name === "Reserved" || (x.cat === "figure" && p.cat === "figure") || /\|\s*drop[\s-]*in$/i.test(x.name)));
+  const kept = raw.filter((x) => !inside(x));
+
+  // Same booking repeated back to back (30-min lesson slots) -> one block.
+  kept.sort((a, b) => a.rink - b.rink || a.s - b.s);
   const merged = [];
-  for (const x of unnamed) {
-    const last = merged[merged.length - 1];
-    if (last && last.rink === x.rink && x.s <= last.e) { last.e = Math.max(last.e, x.e); continue; }
-    merged.push({ ...x, name: "Reserved" });
+  for (const x of kept) {
+    const prev = merged.findLast((m) => m.rink === x.rink && m.name === x.name && m.area === x.area);
+    if (prev && x.s <= prev.e && x.s >= prev.s) { prev.e = Math.max(prev.e, x.e); continue; }
+    merged.push({ ...x });
   }
 
   const seen = new Set();
   const out = [];
-  for (const x of [...named, ...merged]) {
-    const key = `${x.rink}|${x.s}|${x.e}|${x.area}|${x.name}`;
+  for (const x of merged) {
+    const key = `${x.rink}|${x.s}|${x.e}|${x.name}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    const cat = x.name === "Reserved" ? "rental" : classify(x.name, x.type);
-    out.push({ ...x, cat, short: shortName(x.name, cat) });
+    out.push({ ...x, short: shortName(x.name, x.cat) });
   }
   return out.sort((a, b) => a.s - b.s || a.rink - b.rink);
 }
