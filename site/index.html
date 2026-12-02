@@ -458,7 +458,8 @@
     const liveNote = lastLive ? `<span class="live"></span>Signup counts live from DaySmart · ` : "";
     $("foot").innerHTML = `${data.note ? `<span class="warn">${esc(data.note)}</span><br>` : ""}${liveNote}Schedules updated ${ago(data.generatedAt)}<br>
       ${bad.length ? `<span class="warn">Couldn't reach ${bad.map((b) => esc(b.name.split(" ")[0])).join(", ")} last run. Showing the last good copy.</span><br>` : ""}
-      Tap a session to book on the rink's site. Always confirm there; rinks change ice on short notice.`;
+      Tap a session to book on the rink's site. Always confirm there; rinks change ice on short notice.<br>
+      <a href="kci/">See everything on every KCI rink →</a>`;
   }
 
   function renderSheet() {
